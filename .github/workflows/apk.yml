@@ -1,0 +1,432 @@
+name: Build ROADBLAZE APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: roadblaze
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Android project
+        run: |
+          mkdir -p app/src/main/java/com/roadblaze/game
+          mkdir -p app/src/main/res/values app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
+          mkdir -p app/src/main/assets/www/vendor site/vendor
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "ROADBLAZE"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.roadblaze.game'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.roadblaze.game"
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0.0"
+              }
+              buildTypes { release { minifyEnabled false } }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="@string/app_name"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
+                  android:theme="@style/AppTheme"
+                  android:hardwareAccelerated="true"
+                  android:allowBackup="true"
+                  android:supportsRtl="false">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/roadblaze/game/MainActivity.java <<'EOF'
+          package com.roadblaze.game;
+
+          import android.app.Activity;
+          import android.graphics.Color;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+
+              @Override protected void onCreate(Bundle s) {
+                  super.onCreate(s);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  if (Build.VERSION.SDK_INT >= 28) {
+                      getWindow().getAttributes().layoutInDisplayCutoutMode =
+                          WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                  }
+                  web = new WebView(this);
+                  web.setBackgroundColor(Color.BLACK);
+                  web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                  web.setLongClickable(false);
+                  web.setHapticFeedbackEnabled(false);
+                  WebSettings ws = web.getSettings();
+                  ws.setJavaScriptEnabled(true);
+                  ws.setDomStorageEnabled(true);
+                  ws.setAllowFileAccess(true);
+                  ws.setAllowContentAccess(true);
+                  ws.setMediaPlaybackRequiresUserGesture(false);
+                  ws.setUseWideViewPort(true);
+                  ws.setLoadWithOverviewMode(true);
+                  ws.setTextZoom(100);
+                  web.setWebChromeClient(new WebChromeClient());
+                  web.setWebViewClient(new WebViewClient());
+                  setContentView(web);
+                  web.loadUrl("file:///android_asset/www/index.html");
+                  immersive();
+              }
+
+              private void immersive() {
+                  getWindow().getDecorView().setSystemUiVisibility(
+                      View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                      | View.SYSTEM_UI_FLAG_FULLSCREEN
+                      | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                      | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+              }
+
+              @Override public void onWindowFocusChanged(boolean f) {
+                  super.onWindowFocusChanged(f);
+                  if (f) immersive();
+              }
+
+              @Override public void onBackPressed() {
+                  web.evaluateJavascript(
+                      "(function(){try{return window.__rbBack?window.__rbBack():false;}catch(e){return false;}})()",
+                      v -> { if (!"true".equals(v)) finish(); });
+              }
+
+              @Override protected void onPause() {
+                  if (web != null) {
+                      web.evaluateJavascript("window.__rbPause&&window.__rbPause(true)", null);
+                      web.onPause();
+                  }
+                  super.onPause();
+              }
+
+              @Override protected void onResume() {
+                  super.onResume();
+                  if (web != null) { web.onResume(); immersive(); }
+              }
+
+              @Override protected void onDestroy() {
+                  if (web != null) { web.destroy(); web = null; }
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources><string name="app_name">ROADBLAZE</string></resources>
+          EOF
+
+          cat > app/src/main/res/values/colors.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources><color name="bg">#07020F</color></resources>
+          EOF
+
+          cat > app/src/main/res/values/styles.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@color/bg</item>
+                  <item name="android:statusBarColor">@color/bg</item>
+                  <item name="android:navigationBarColor">@color/bg</item>
+                  <item name="android:windowFullscreen">true</item>
+                  <item name="android:windowContentOverlay">@null</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_bg.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:aapt="http://schemas.android.com/aapt"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:pathData="M0,0h108v108h-108z">
+                  <aapt:attr name="android:fillColor">
+                      <gradient android:type="linear" android:startX="54" android:startY="0" android:endX="54" android:endY="108">
+                          <item android:offset="0" android:color="#FF2A0A4A"/>
+                          <item android:offset="0.6" android:color="#FF12042A"/>
+                          <item android:offset="1" android:color="#FF07020F"/>
+                      </gradient>
+                  </aapt:attr>
+              </path>
+              <path android:pathData="M0,66h108v1.6h-108z" android:fillColor="#FF2E97" android:fillAlpha="0.85"/>
+              <path android:strokeColor="#33FF2E97" android:strokeWidth="0.8"
+                  android:pathData="M0,78h108 M0,90h108 M0,102h108 M20,66L8,108 M40,66L34,108 M54,66L54,108 M68,66L74,108 M88,66L100,108"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_fg.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:aapt="http://schemas.android.com/aapt"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:pathData="M34,46 a20,20 0 1,0 40,0 a20,20 0 1,0 -40,0 z">
+                  <aapt:attr name="android:fillColor">
+                      <gradient android:type="linear" android:startX="54" android:startY="26" android:endX="54" android:endY="66">
+                          <item android:offset="0" android:color="#FFFFB020"/>
+                          <item android:offset="0.55" android:color="#FFFF5E62"/>
+                          <item android:offset="1" android:color="#FFFF2E97"/>
+                      </gradient>
+                  </aapt:attr>
+              </path>
+              <path android:fillColor="#FF150533"
+                  android:pathData="M32,48h44v2.2h-44z M32,53h44v2.8h-44z M32,58.6h44v3.4h-44z"/>
+              <path android:strokeColor="#FF00E5FF" android:strokeWidth="3" android:strokeLineCap="round"
+                  android:pathData="M30,86 L50,60 M78,86 L58,60"/>
+              <path android:strokeColor="#FFFF2E97" android:strokeWidth="2" android:strokeLineCap="round"
+                  android:pathData="M54,62 L54,66 M54,70 L54,75 M54,79 L54,86"/>
+              <path android:fillColor="#FFFFFFFF" android:pathData="M57,30 L46,50 h7 l-4,16 13,-22 h-7 l6,-14 z"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_bg"/>
+              <foreground android:drawable="@drawable/ic_fg"/>
+              <monochrome android:drawable="@drawable/ic_fg"/>
+          </adaptive-icon>
+          EOF
+
+      - name: Bundle offline assets + web version
+        run: |
+          V=app/src/main/assets/www/vendor
+          curl -fL --retry 3 -o "$V/three.min.js" "https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"
+          test "$(wc -c < "$V/three.min.js")" -gt 100000
+          UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
+          if curl -fsL -A "$UA" 'https://fonts.googleapis.com/css2?family=Orbitron:wght@600;800;900&family=Rajdhani:wght@500;600;700&family=Share+Tech+Mono&display=swap' -o "$V/f.src.css"; then
+            cp "$V/f.src.css" "$V/fonts.css"; i=0
+            for u in $(grep -oE 'https://[^)]+' "$V/f.src.css" | sort -u); do
+              i=$((i+1))
+              curl -fsL "$u" -o "$V/font$i.woff2" && sed -i "s|$u|font$i.woff2|g" "$V/fonts.css" || true
+            done
+            rm -f "$V/f.src.css"
+          fi
+          cp index.html app/src/main/assets/www/index.html
+          cp index.html site/index.html
+          cp -r "$V/." site/vendor/
+
+          cat > site/manifest.webmanifest <<'EOF'
+          {
+            "name": "ROADBLAZE — Neon Highway Combat",
+            "short_name": "ROADBLAZE",
+            "start_url": "./index.html",
+            "scope": "./",
+            "display": "fullscreen",
+            "orientation": "landscape",
+            "background_color": "#07020f",
+            "theme_color": "#ff2e97",
+            "icons": [
+              { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+              { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+              { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+            ]
+          }
+          EOF
+
+          cat > site/sw.js <<'EOF'
+          const C = 'roadblaze-v1';
+          const URLS = ['./', './index.html', './manifest.webmanifest', './vendor/three.min.js', './icon-192.png', './icon-512.png'];
+          self.addEventListener('install', e => {
+            e.waitUntil(caches.open(C).then(c => Promise.allSettled(URLS.map(u => c.add(u)))).then(() => self.skipWaiting()));
+          });
+          self.addEventListener('activate', e => {
+            e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== C).map(x => caches.delete(x)))).then(() => self.clients.claim()));
+          });
+          self.addEventListener('fetch', e => {
+            if (e.request.method !== 'GET') return;
+            e.respondWith(caches.match(e.request).then(hit => hit || fetch(e.request).then(res => {
+              const copy = res.clone();
+              caches.open(C).then(c => c.put(e.request, copy)).catch(() => {});
+              return res;
+            }).catch(() => caches.match('./index.html'))));
+          });
+          EOF
+
+          cat > icon.js <<'EOF'
+          const zlib = require('zlib'), fs = require('fs');
+          const T = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+          function crc32(b) { let c = 0xFFFFFFFF; for (const x of b) c = T[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+          function chunk(type, data) {
+            const l = Buffer.alloc(4); l.writeUInt32BE(data.length);
+            const t = Buffer.from(type), c = Buffer.alloc(4);
+            c.writeUInt32BE(crc32(Buffer.concat([t, data])));
+            return Buffer.concat([l, t, data, c]);
+          }
+          function inPoly(u, v, p) {
+            let inside = false;
+            for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+              const [xi, yi] = p[i], [xj, yj] = p[j];
+              if ((yi > v) !== (yj > v) && u < (xj - xi) * (v - yi) / (yj - yi) + xi) inside = !inside;
+            }
+            return inside;
+          }
+          const BOLT = [[0.545,0.235],[0.415,0.475],[0.487,0.475],[0.452,0.665],[0.605,0.415],[0.523,0.415],[0.585,0.235]];
+          function pixel(x, y, s) {
+            const u = (x + 0.5) / s, v = (y + 0.5) / s;
+            let r = Math.round(30 + (7 - 30) * v), g = Math.round(6 + (2 - 6) * v), b = Math.round(64 + (16 - 64) * v);
+            const H = 0.63;
+            if (v > H) {
+              const d = v - H + 0.055;
+              const wx = (u - 0.5) / d;
+              const fx = Math.abs(wx * 1.6 % 1), fy = Math.abs((0.35 / d) % 1);
+              if (fx < 0.045 || fy < 0.05) { r = 120; g = 24; b = 96; }
+              if (Math.abs(u - 0.5) < 0.012 * (1 + d * 4)) { r = 255; g = 46; b = 151; }
+            }
+            if (Math.abs(v - H) < 0.006) { r = 255; g = 46; b = 151; }
+            const dx = u - 0.5, dy = v - 0.40, rad = 0.245;
+            if (dx * dx + dy * dy < rad * rad) {
+              const t = Math.min(1, Math.max(0, (v - 0.155) / 0.49));
+              let sr = Math.round(255), sg = Math.round(176 + (46 - 176) * t), sb = Math.round(32 + (151 - 32) * t);
+              const band = (v - 0.40) * 26;
+              const cut = v > 0.40 && (band % 1) < Math.min(0.62, 0.16 + (v - 0.40) * 2.2);
+              if (!cut) { r = sr; g = sg; b = sb; }
+            }
+            if (v > H) {
+              const k = (v - H) / (1 - H);
+              const half = 0.055 + k * 0.30;
+              if (Math.abs(Math.abs(u - 0.5) - half) < 0.016 + k * 0.012) { r = 0; g = 229; b = 255; }
+            }
+            if (inPoly(u, v, BOLT)) { r = 255; g = 255; b = 255; }
+            return [r, g, b, 255];
+          }
+          function png(s) {
+            const stride = s * 4 + 1, raw = Buffer.alloc(stride * s);
+            for (let y = 0; y < s; y++) {
+              raw[y * stride] = 0;
+              for (let x = 0; x < s; x++) {
+                const c = pixel(x, y, s), i = y * stride + 1 + x * 4;
+                raw[i] = c[0]; raw[i + 1] = c[1]; raw[i + 2] = c[2]; raw[i + 3] = c[3];
+              }
+            }
+            const ih = Buffer.alloc(13);
+            ih.writeUInt32BE(s, 0); ih.writeUInt32BE(s, 4); ih[8] = 8; ih[9] = 6;
+            return Buffer.concat([
+              Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+              chunk('IHDR', ih), chunk('IDAT', zlib.deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))
+            ]);
+          }
+          fs.writeFileSync('site/icon-192.png', png(192));
+          fs.writeFileSync('site/icon-512.png', png(512));
+          console.log('icons written');
+          EOF
+          node icon.js
+
+      - name: Build APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Publish APK download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/ROADBLAZE.apk
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/ROADBLAZE.apk \
+            --title "ROADBLAZE 1.0.0 — Android APK" \
+            --notes "Tap ROADBLAZE.apk below to download, then open it to install. Allow 'Install unknown apps' for Chrome if asked."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ROADBLAZE-APK
+          path: dist/ROADBLAZE.apk
+          if-no-files-found: error
+
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+        continue-on-error: true
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - uses: actions/deploy-pages@v4
+        id: deploy
+        continue-on-error: true

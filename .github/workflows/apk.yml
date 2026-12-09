@@ -31,13 +31,15 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
+      - name: Prepare Android SDK
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager --install "platform-tools" "platforms;android-34" "build-tools;34.0.0"
-          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "Using SDK: $SDK"
+          CMD="$(ls -d "$SDK"/cmdline-tools/*/bin 2>/dev/null | head -1)"
+          echo "cmdline-tools: $CMD"
+          yes | "$CMD/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$CMD/sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0" || echo "sdkmanager install skipped - using preinstalled SDK"
+          echo "sdk.dir=$SDK" > local.properties
           cat local.properties
 
       - uses: gradle/actions/setup-gradle@v4
@@ -261,7 +263,7 @@ jobs:
           EOF
 
           echo "--- project files ---"
-          find . -name "*.gradle" -o -name "*.java" -o -name "*.xml" | grep -v node_modules | sort
+          find . -name "*.gradle" -o -name "*.java" -o -name "*.xml" | sort
 
       - name: Bundle game assets
         run: |
